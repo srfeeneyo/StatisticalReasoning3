@@ -1,0 +1,327 @@
+---
+title: "StatisticalReasoning3"
+format: pdf
+editor: visual
+---
+
+```{r}
+devtools::install_github("rmcelreath/rethinking")
+library(rethinking)
+
+library(brms) # for statistics
+library(tidyverse) # for data wrangling
+```
+
+### Q1.1 Make a DAG
+
+![](images/clipboard-831014526.png)
+
+### Q1.2 Identify forks
+
+-   U \<- A -\> C
+
+-   X \<- U -\> B
+
+-   B \<- C -\> Y
+
+### Q1.3 Identify colliders
+
+-   U -\> B \<- C
+
+-   X -\> Y \<- C
+
+### Q1.4 Modify the DAG
+
+![](images/clipboard-4028235413.png)
+
+### Q1.5 Identify paths
+
+how many paths connect X and Y?
+
+-   X -\> Y
+
+-   X \<- U \<- A -\> C \<- V -\> Y
+
+-   X \<- U \<- A -\> C -\> Y
+
+-   X \<- U -\> B \<- C \<- V -\> Y
+
+-   X -\> U -\> B \<- C -\> Y
+
+### Q1.6 Identify open backdoor paths
+
+-   X \<- U \<- A -\> C -\> Y
+
+### Q1.7 Identify variables to close the backdoor(s)
+
+Condition by A bc it won't open paths with V (unlike conditioning by C)
+
+# 2. Foxes: Regression practice informed by DAGs
+
+```{r}
+#load in fox data
+data(foxes)
+
+#look at fox data
+?foxes
+head(foxes)
+```
+
+### Q2.1 Identify the fundamental relations in the fox DAG
+
+-   Pipe1: area -\> avgfood -\> weight
+
+-   Pipe2: area -\> avgfood -\> groupsize -\> weight
+
+-   Collider1: avgfood -\> weight \<- groupsize
+
+-   Fork1: weight \<- avgfood -\> groupsize
+
+## Total causal influence of area on weight
+
+standardize weight to mean zero and standard deviation of 1
+
+```{r}
+fox_dat <- foxes %>%
+  as_tibble() %>%
+  select(area, avgfood, weight, groupsize) %>%
+  mutate(across(everything(), standardize))
+```
+
+Simulate from some priors for a linear regression with intercept *alpha* and slope *beta*: *alpha* \~ Gaussian(0, 0.2), *beta* \~ Gaussian(0, 2)
+
+```{r}
+n <- 1000
+priorsims <- tibble(group = seq_len(n),
+       alpha = rnorm(n, 0, 0.2), # prior for alpha
+       beta = rnorm(n, 0, 2)) %>% # prior for beta
+  expand(nesting(group, alpha, beta), # the expand function gives us all possible combinations of the arguments
+         area = seq(from = -2, to = 2, length.out = 100)) %>% # set up a range of areas
+  mutate(weight = alpha + beta * area) # calculate weight from the parameters and area
+```
+
+Make a plot of what these priors imply.
+
+```{r}
+ggplot(priorsims, aes(x = area, y = weight, group = group)) +
+  geom_line(alpha = 1 / 10) +
+  labs(x = "Standardized Area", y = "Standardized Weight")
+```
+
+### Q2.2 Minimum fox weight
+
+Minimum should probably be at least 0 kg
+
+### Q2.3 Maximum fox weight
+
+Maximum should probably be around 20 kg
+
+### Q2.4 Modify simulation plot
+
+add two horizontal lines, one each for the minimum and maximum weights
+
+subtract the mean and divide by the standard deviation of foxes\$weight
+
+```{r}
+min_fox = (0 - mean(foxes$weight))/sd(foxes$weight) 
+max_fox = (20 - mean(foxes$weight))/sd(foxes$weight)
+
+
+ggplot(priorsims, aes(x = area, y = weight, group = group)) +
+  geom_line(alpha = 1 / 10) +
+  labs(x = "Standardized Area", y = "Standardized Weight") +
+  geom_hline(yintercept = max_fox, color = "red") +
+  geom_hline(yintercept = min_fox, color = "green")
+```
+
+### Q2.5 Evaluate prior predictive simulation
+
+There are a lot of values that go below our minimum. Most values fall under our maximum so it is probably too high.
+
+### Q2.6 Refine priors
+
+min = 0kg
+
+max = 15kg
+
+```{r}
+min_fox = (0 - mean(foxes$weight))/sd(foxes$weight) 
+max_fox_upd = (15 - mean(foxes$weight))/sd(foxes$weight)
+
+n <- 1000
+priorsims <- tibble(group = seq_len(n),
+       alpha = rnorm(n, 0.5, 1.2), # prior for alpha
+       beta = rnorm(n, 0, 0.3)) %>% # prior for beta
+  expand(nesting(group, alpha, beta), # the expand function gives us all possible combinations of the arguments
+         food = seq(from = -2, to = 2, length.out = 100)) %>% # set up a range of areas
+  mutate(weight = alpha + beta * food) # calculate weight from the parameters and area
+
+
+ggplot(priorsims, aes(x = food, y = weight, group = group)) +
+  geom_line(alpha = 1 / 10) +
+  labs(x = "Standardized Food", y = "Standardized Weight") +
+  geom_hline(yintercept = max_fox_upd, color = "red") +
+  geom_hline(yintercept = min_fox, color = "green")
+```
+
+## Run models
+
+```{r}
+food_on_area <- brm(avgfood ~ 1 + area, 
+                    data = fox_dat, 
+                    family = gaussian,
+                    # Here we set the priors that we investigated earlier
+                    prior = c(prior(normal(0.5, 1.2), class = Intercept),
+                              prior(normal(0, 0.3), class = b,),
+                              prior(exponential(1), class = sigma)),
+                    iter = 4000, warmup = 2000, chains = 4, cores = 4, seed = 1234,
+                    file = "output/food_on_area")
+```
+
+look at summary
+
+```{r}
+summary(food_on_area)
+```
+
+### Q2.7 Run a model for the impact of food on fox weight
+
+Look at the impact avg food has on fox weight
+
+```{r}
+n <- 1000
+priorsims <- tibble(group = seq_len(n),
+       alpha = rnorm(n, 0.5, 1.2), # prior for alpha
+       beta = rnorm(n, 0, 0.3)) %>% # prior for beta
+  expand(nesting(group, alpha, beta), # the expand function gives us all possible combinations of the arguments
+         avgfood = seq(from = -2, to = 2, length.out = 100)) %>% # set up a range of areas
+  mutate(weight = alpha + beta * avgfood) # calculate weight from the parameters and area
+
+food_on_weight <- brm(avgfood ~ 1 + weight, 
+                    data = fox_dat, 
+                    family = gaussian,
+                    # Here we set the priors that we investigated earlier
+                    prior = c(prior(normal(0.5, 1.2), class = Intercept),
+                              prior(normal(0, 0.3), class = b,),
+                              prior(exponential(1), class = sigma)),
+                    iter = 4000, warmup = 2000, chains = 4, cores = 4, seed = 1234,
+                    file = "output/food_on_weight")
+
+```
+
+plot it to visualize
+
+```{r}
+ggplot(priorsims, aes(x = avgfood, y = weight, group = group)) +
+  geom_line(alpha = 1 / 10) +
+  labs(x = "Standardized Food", y = "Standardized Weight")
+```
+
+Look at summary
+
+```{r}
+summary(food_on_weight)
+```
+
+does more food make foxes heavier? In your opinion, is this expected or unexpected?
+
+More food does not make foxes heavier but seems to have little effect on the weight. This may be because its already changed by the area or there is a bigger impact of the average food on group size rather than the weight of individual foxes. This is unexpected because with more food, you would typically assume that each fox would get more food as well, increasing the average weight.
+
+### Q2.8 Is there a variable we should condition upon?
+
+Group size.
+
+Look at the effect group size has on weight
+
+```{r}
+n <- 1000
+priorsims <- tibble(group = seq_len(n),
+       alpha = rnorm(n, 0.5, 1.2), # prior for alpha
+       beta = rnorm(n, 0, 0.3)) %>% # prior for beta
+  expand(nesting(group, alpha, beta), # the expand function gives us all possible combinations of the arguments
+         groupsize = seq(from = -2, to = 2, length.out = 100)) %>% # set up a range of areas
+  mutate(weight = alpha + beta * groupsize) # calculate weight from the parameters and area
+
+
+groupsize_on_weight <- brm(groupsize ~ 1 + weight, 
+                    data = fox_dat, 
+                    family = gaussian,
+                    # Here we set the priors that we investigated earlier
+                    prior = c(prior(normal(0.5, 1.2), class = Intercept),
+                              prior(normal(0, 0.3), class = b,),
+                              prior(exponential(1), class = sigma)),
+                    iter = 4000, warmup = 2000, chains = 4, cores = 4, seed = 1234,
+                    file = "output/groupsize_on_weight")
+
+
+
+```
+
+```{r}
+
+summary(groupsize_on_weight)
+```
+
+### Q2.9: What's your hypothesis about how group size affects fox weight?
+
+I think that the group size will negatively affect the fox weight. Because the more foxes there are in an area, the less food that each fox will have, and the less weight they will be able to gain.
+
+Run model with group size on weight
+
+```{r}
+group_on_weight <- brm(weight ~ 1 + groupsize, 
+                       data = fox_dat, 
+                       family = gaussian,
+                       prior = c(prior(normal(0, 0.2), class = Intercept),
+                                 prior(normal(0, 0.5), class = b,),
+                                 prior(exponential(1), class = sigma)),
+                       iter = 4000, warmup = 2000, chains = 4, cores = 4, seed = 1234,
+                       file = "output/group_on_weight")
+```
+
+Look at summary of the effect of group size on weight.
+
+```{r}
+summary(group_on_weight)
+```
+
+There is little effect, just like the avg food.
+
+We will condition group size on the effect of avg food on weight
+
+```{r}
+food_direct <- brm(weight ~ 1 + avgfood + groupsize, 
+                   data = fox_dat,
+                   family = gaussian,
+                   prior = c(prior(normal(0, 0.2), class = Intercept),
+                             prior(normal(0, 0.5), class = b,),
+                             prior(exponential(1), class = sigma)),
+                   iter = 4000, warmup = 2000, chains = 4, cores = 4, seed = 1234,
+                   file = "output/food_direct")
+
+summary(food_direct)
+```
+
+### Interpret the multiple regression output
+
+#### Q2.10a
+
+What are the effects of `avgfood` and `groupsize` now that you have accounted for both variables?
+
+The effect of avg food on weight is positive, while group size is negatively affecting weight.
+
+------------------------------------------------------------------------
+
+#### Q2.10b
+
+How does this interpretation change your interpretation from the univariate regressions of each variable separately with `weight`?
+
+This changes the interpretation of both, because with the univariate regressions they both seemed to have no effect on the weight.
+
+------------------------------------------------------------------------
+
+#### Q2.10c
+
+Provide a small discussion (2-4 sentences) explaining in your own words why these results turned out the way they did, in the context of the ecological system of fox territories. Include why you think that the univariate regressions may have suggested no relationship while the multiple regression suggests a different answer.
+
+The more food there is on average, the heavier the foxes become, and the more foxes there are in an area, the lighter they are, which is what I initially was expecting. The increase in fox group size means that there is less food available for each individual, hence why they gain less weight. The two variables are correlated with each other, if the group size is high, the average available food will be low. Because of their correlation, knowing one variable already tells you a lot about the expected weigh. Because the univariate regression only shows how much of an impact knowing a new variable has on the weight, their values for average food and group size were minimal, while conditioning on group size allowed for a clear view of how each variable affected weight.
