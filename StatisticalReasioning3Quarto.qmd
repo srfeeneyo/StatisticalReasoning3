@@ -5,6 +5,10 @@ editor: visual
 ---
 
 ```{r}
+usethis::create_github_token()
+```
+
+```{r}
 devtools::install_github("rmcelreath/rethinking")
 library(rethinking)
 
